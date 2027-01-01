@@ -11,6 +11,13 @@ All notable changes to this integration are documented here.
 - `.fork.json` marks this repo as a derivative of R00S/meater-in-local-haos so Eir's fork_upstream_watch lane files a review issue when upstream decode or protocol files change.
 - `NOTICE` carrying the BSD-3-Clause notice of R00S/meater-in-local-haos, whose decode constants this integration reuses.
 
+## [2026.8.10.1] - 2027-01-01
+
+### Fixed
+- An empty temperature payload (the Block has no probe signal) no longer crashes the decoder. Short gaps keep the last reading. After 45 s without a probe the temperatures become unknown instead of staying frozen, and they resume when the probe is back.
+- Polling now starts when the connection is made while the probe is in the charger, and switches to the Pro cadence once the payload width is known.
+- An old connect error no longer blocks unloading, so a reload cannot end in `failed_unload`.
+
 ## [2026.8.10] - 2026-08-10
 
 Repo standard compliance updates. No functional changes since 2026.8.1.
