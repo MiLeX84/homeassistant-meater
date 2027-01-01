@@ -156,6 +156,8 @@ _READ_TIMEOUT = 10.0
 # the grace window so a forced reconnect still has time to recover before entities flap
 # to unavailable.
 _STALL_TIMEOUT = 45.0
+# Shortest temperature payload that can be decoded (original probe: 6 bytes, Pro: 12).
+_MIN_TEMP_PAYLOAD = 6
 
 # Ceiling on how long to wait for a deliberate disconnect to complete. A half-open link
 # can make client.disconnect() hang, so recovery must not block on it.
@@ -310,6 +312,7 @@ class MeaterBLECoordinator(DataUpdateCoordinator[MeaterData]):
         self._polling = False
         self._poll_tick = 0
         self._last_data_time = 0.0
+        self._last_temp_time = 0.0
         # Probe family, derived from the temperature payload width on each connect
         # (12 bytes = Pro / MEATER 2 Plus, otherwise original MEATER / MEATER+). Only
         # meaningful while connected; re-derived on every successful connect.
@@ -376,8 +379,16 @@ class MeaterBLECoordinator(DataUpdateCoordinator[MeaterData]):
         self._clear_grace()
         if self._connect_task is not None:
             self._connect_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            try:
                 await self._connect_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001
+                # An old connect error must not block the unload (failed_unload can only
+                # be cleared by restarting Home Assistant).
+                _LOGGER.debug(
+                    "MEATER %s: earlier connect attempt failed", self.address, exc_info=True
+                )
             self._connect_task = None
         await self._async_disconnect()
 
@@ -819,8 +830,44 @@ class MeaterBLECoordinator(DataUpdateCoordinator[MeaterData]):
             return _decode_battery_pro(raw)
         return _decode_battery(raw)
 
+    @callback
+    def _handle_missing_probe(self) -> None:
+        """Handle a temperature payload without data (link alive, no probe signal).
+
+        Short gaps keep the last reading. After ``_STALL_TIMEOUT`` the temperatures are
+        cleared, so a frozen value is never shown as live. The link itself is fine, so it
+        stays up and the readings resume as soon as the probe is back.
+        """
+        now = self.hass.loop.time()
+        self._last_data_time = now
+        prev = self.data
+        if prev is None or prev.tip_temp is None:
+            return
+        if now - self._last_temp_time <= _STALL_TIMEOUT:
+            return
+        _LOGGER.debug("MEATER %s: no probe signal, clearing temperatures", self.address)
+        self.async_set_updated_data(
+            MeaterData(
+                tip_temp=None,
+                ambient_temp=None,
+                battery=prev.battery,
+                cook_state="idle",
+                rssi=self._last_rssi,
+            )
+        )
+
     def _process(self, temp_raw: bytes, batt_raw: bytes | None) -> None:
         """Decode raw bytes and push an update to all listeners."""
+        if len(temp_raw) < _MIN_TEMP_PAYLOAD:
+            # The Block answers with an empty payload while it has no probe signal.
+            self._handle_missing_probe()
+            return
+        self._last_temp_time = self.hass.loop.time()
+        if len(temp_raw) == 12 and not self._is_pro and self._cancel_poll is not None:
+            # Connected while the probe was missing, so the payload width was unknown then.
+            # Switch to the shorter Pro cadence now, or the link drops when idle.
+            self._is_pro = True
+            self._start_poll()
         # Any packet (even a corrupt one) proves the link is alive - feed the liveness
         # clock before the plausibility check so a run of bad packets does not look like
         # a dead link.
