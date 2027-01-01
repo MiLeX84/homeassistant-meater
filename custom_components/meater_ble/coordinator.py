@@ -254,8 +254,11 @@ def _decode_battery_pro(data: bytes) -> int | None:
     charged from empty for a couple of minutes reads 0x0b (11); near-empty captures read
     0x07 (7). The later bytes track a finer drain/voltage counter that the integer percentage
     the MEATER app shows does not need.
+
+    The Block reports 0 while it has no probe signal. That is a placeholder, not a level (an
+    empty probe cannot transmit), so it is ignored and the last known level stays.
     """
-    if not data:
+    if not data or data[0] == 0:
         return None
     return min(100, data[0])
 
@@ -886,10 +889,9 @@ class MeaterBLECoordinator(DataUpdateCoordinator[MeaterData]):
                 ambient,
             )
             return
-        if batt_raw is not None:
-            battery = self._decode_battery_bytes(batt_raw)
-        else:
-            battery = self.data.battery if self.data else None
+        battery = self._decode_battery_bytes(batt_raw) if batt_raw is not None else None
+        if battery is None and self.data:
+            battery = self.data.battery
         prev_state = self.data.cook_state if self.data else "idle"
         prev_tip = self.data.tip_temp if self.data else None
         cook_state = _derive_cook_state(tip, prev_state, prev_tip)
